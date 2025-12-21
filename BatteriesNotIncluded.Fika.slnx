@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="BatteriesNotIncluded.FikaSync/BatteriesNotIncluded.FikaSync.csproj" />
+  <Project Path="BatteriesNotIncluded.PrePatch/BatteriesNotIncluded.PrePatch.csproj" />
+  <Project Path="BatteriesNotIncluded.Server/BatteriesNotIncluded.Server.csproj" />
+  <Project Path="BatteriesNotIncluded/BatteriesNotIncluded.csproj" />
+</Solution>
