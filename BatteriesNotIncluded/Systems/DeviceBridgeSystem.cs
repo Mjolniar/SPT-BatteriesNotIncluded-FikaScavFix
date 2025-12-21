@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using BatteriesNotIncluded.Managers;
+using BatteriesNotIncluded.Patches.Tactical;
 using BatteriesNotIncluded.Utils;
 using EFT;
 using EFT.InventoryLogic;
@@ -10,12 +11,18 @@ namespace BatteriesNotIncluded.Systems;
 
 public class DeviceBridgeSystem : BaseSystem
 {
+    /// <summary>
+    /// Fika event hook: DeviceId, IsActive
+    /// </summary>
+    public event Action<string, bool> OnSetDeviceActive;
+
     public override void Run(DeviceManager manager, int i)
     {
         if (i == -1) return;
 
         var isPrevOperable = manager.IsPrevOperable[i];
         var isOperable = manager.IsOperable[i];
+        bool isActive;
 
         var component = manager.RelatedComponentRef[i];
         var item = component.Item;
@@ -24,14 +31,13 @@ public class DeviceBridgeSystem : BaseSystem
             case LightComponent lightComponent:
             {
                 var isToggled = lightComponent.IsActive;
-                var shouldBeActive = isOperable && isToggled;
-                manager.IsActive[i] = shouldBeActive;
+                isActive = isOperable && isToggled;
 
                 // Became inoperable/operable
                 var shouldTransition = isPrevOperable ^ isOperable;
-                if (!shouldTransition) return;
+                if (!shouldTransition) break;
 
-                if (!isOperable)
+                if (!isOperable && lightComponent.IsActive)
                 {
                     // Removed batteries or battery drained
                     lightComponent.IsActive = false;
@@ -44,21 +50,21 @@ public class DeviceBridgeSystem : BaseSystem
                 //     // since tac devices cannot be "on" while not emitting lights.
                 // }
 
-                return;
+                break;
             }
             case NightVisionComponent nightVisionComponent:
             {
                 var isToggled = nightVisionComponent.Togglable.On;
-                manager.IsActive[i] = isOperable && isToggled;
+                isActive = isOperable && isToggled;
 
                 // Became inoperable/operable
                 var shouldTransition = isPrevOperable ^ isOperable;
-                if (!shouldTransition) return;
+                if (!shouldTransition) break;
 
                 // Only control cameras for your player and device is in your equipment
                 if (item.Owner is not Player.PlayerInventoryController playerInvCont ||
                     !playerInvCont.Player_0.IsYourPlayer ||
-                    item.CurrentAddress is GClass3393 /* If in active slot (a grid?) */) return;
+                    item.CurrentAddress is GClass3393 /* If in active slot (a grid?) */) break;
 
                 if (!isOperable)
                 {
@@ -71,21 +77,21 @@ public class DeviceBridgeSystem : BaseSystem
                     CameraUtil.SetNightVision(true);
                     playerInvCont.Player_0.PlayNightVisionSound();
                 }
-                return;
+                break;
             }
             case ThermalVisionComponent thermalVisionComponent:
             {
                 var isToggled = thermalVisionComponent.Togglable.On;
-                manager.IsActive[i] = isOperable && isToggled;
+                isActive = isOperable && isToggled;
 
                 // Became inoperable/operable
                 var shouldTransition = isPrevOperable ^ isOperable;
-                if (!shouldTransition) return;
+                if (!shouldTransition) break;
 
                 // Only control cameras for your player and device is in your equipment
                 if (item.Owner is not Player.PlayerInventoryController playerInvCont ||
                     !playerInvCont.Player_0.IsYourPlayer ||
-                    item.CurrentAddress is GClass3393 /* If in active slot (a grid?) */) return;
+                    item.CurrentAddress is GClass3393 /* If in active slot (a grid?) */) break;
 
                 if (!isOperable)
                 {
@@ -98,22 +104,22 @@ public class DeviceBridgeSystem : BaseSystem
                     CameraUtil.SetThermalVision(true);
                     playerInvCont.Player_0.PlayThermalVisionSound();
                 }
-                return;
+                break;
             }
             case TogglableComponent togglableComponent:
             {
                 var isToggled = togglableComponent.On;
-                manager.IsActive[i] = isOperable && isToggled;
+                isActive = isOperable && isToggled;
 
                 // Became inoperable/operable
                 var shouldTransition = isPrevOperable ^ isOperable;
-                if (!shouldTransition) return;
+                if (!shouldTransition) break;
 
                 // Only control devices for your player and device is in your equipment
                 // (only your player ever hears/sees these)
                 if (item.Owner is not Player.PlayerInventoryController playerInvCont ||
                     !playerInvCont.Player_0.IsYourPlayer ||
-                    item.CurrentAddress is GClass3393 /* If not in active slot (a grid?) */) return;
+                    item.CurrentAddress is GClass3393 /* If not in active slot (a grid?) */) break;
 
                 switch (item)
                 {
@@ -126,13 +132,16 @@ public class DeviceBridgeSystem : BaseSystem
                         playerInvCont.Player_0.UpdatePhonesReally();
                         break;
                 }
-                return;
+                break;
             }
             default:
             {
                 throw new ArgumentException($"Component {component} is not a valid component");
             }
         }
+
+        manager.IsActive[i] = isActive;
+        OnSetDeviceActive?.Invoke(item.Id, isActive);
     }
 
     /// <summary>
@@ -140,48 +149,58 @@ public class DeviceBridgeSystem : BaseSystem
     /// <br></br><see href="https://github.com/IgorEisberg/SPT-ClientMods/blob/main/ItemContextMenuExt/ItemContextMenuExt.cs#L307"/>
     /// <br></br><see href="https://github.com/IgorEisberg/SPT-ClientMods/blob/main/LICENSE"/>
     /// </summary>
-    private static void SetLightState(LightComponent lightComponent)
+    public static void SetLightState(LightComponent lightComponent)
     {
-        if (lightComponent.Item.Owner is not Player.PlayerInventoryController playerInvCont)
+        // Skip patch since we're the one calling
+        UpdateBeamsPatch.ToSkip = true;
+        try
         {
-            // TODO: Dead bots inventory, see ItemContextExtended
-            LoggerUtil.Debug($"Could not find player when turning off light for item {lightComponent.Item.LocalizedShortName()} {lightComponent.Item.Id}");
-            return;
-        }
-
-        var player = playerInvCont.Player_0;
-
-        // LightComponent is headlight
-        var helmetLights = _helmetLightControllersField(player) as List<TacticalComboVisualController>;
-        if (helmetLights!.Count > 0)
-        {
-            foreach (var lightController in helmetLights)
+            if (lightComponent.Item.Owner is not Player.PlayerInventoryController playerInvCont)
             {
-                if (lightController.LightMod.Item.Id != lightComponent.Item.Id) continue;
-
-                SetHeadLightState(player);
+                // TODO: Dead bots inventory, see ItemContextExtended
+                LoggerUtil.Debug($"Could not find player when turning off light for item {lightComponent.Item.LocalizedShortName()} {lightComponent.Item.Id}");
                 return;
             }
-        }
 
-        // LightComponent is weapon light
-        if (player.HandsController is Player.FirearmController firearmController)
+            var player = playerInvCont.Player_0;
+
+            // LightComponent is headlight
+            var helmetLights = _helmetLightControllersField(player) as List<TacticalComboVisualController>;
+            if (helmetLights!.Count > 0)
+            {
+                foreach (var lightController in helmetLights)
+                {
+                    if (lightController.LightMod.Item.Id != lightComponent.Item.Id) continue;
+
+                    SetHeadLightState(player);
+                    return;
+                }
+            }
+
+            // LightComponent is weapon light
+            if (player.HandsController is Player.FirearmController firearmController)
+            {
+                firearmController.SetLightsState([lightComponent.GetLightState()], true, false);
+            }
+        }
+        finally
         {
-            firearmController.SetLightsState([lightComponent.GetLightState()], true, false);
+            UpdateBeamsPatch.ToSkip = false;
         }
     }
 
     private static void SetHeadLightState(Player player)
     {
+        // Set animation active to true to avoid animation
+        _isHeadLightsAnimationActiveField(player) = true;
+
         /*
         // IsActive already false;
         FirearmLightStateStruct lightState = lightController.LightMod.GetLightState(true);
         lightController.LightMod.SetLightState(lightState);
         */
-        player.SendHeadlightsPacket(false);
 
-        // Set animation active to true to avoid animation
-        _isHeadLightsAnimationActiveField(player) = true;
+        player.SendHeadlightsPacket(false);
         player.SwitchHeadLightsAnimation();
     }
 
